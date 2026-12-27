@@ -1,7 +1,7 @@
 import {
   hasBlob, sha, makeGarageCode, validHandle,
   getUser, putUser, listUsers, scorePredictions, getRoundTimes,
-  hasEmail, validEmail, maskEmail, makeResetCode, sendResetEmail,
+  hasEmail, validEmail, maskEmail, makeResetCode, sendResetEmail, checkResetCode,
   validTopic, getForum, postForum,
 } from '@/lib/paddock';
 import { json } from '@/lib/f1';
@@ -149,6 +149,7 @@ export async function POST(req) {
       const resetCode = makeResetCode();
       user.resetHash = sha(resetCode);
       user.resetExpiry = Date.now() + 15 * 60e3;
+      delete user.resetAttempts;
       user.resetSentAt = Date.now();
       const sent = await sendResetEmail(user.email, resetCode, user.handle);
       if (!sent) return err('Could not send the email — try again shortly', 502);
@@ -163,12 +164,16 @@ export async function POST(req) {
         return err('New password must be 6–64 characters');
       }
       const user = await getUser(handle);
-      if (!user?.resetHash || !user.resetExpiry || Date.now() > user.resetExpiry) {
-        return err('Reset code expired — request a new one', 410);
+      const check = checkResetCode(user, resetCode);
+      if (check === 'expired') return err('Reset code expired — request a new one', 410);
+      if (check !== 'ok') {
+        await putUser(user); // persist the failed-attempt count
+        return check === 'locked'
+          ? err('Too many wrong codes — request a new one', 429)
+          : err('Wrong reset code', 401);
       }
-      if (user.resetHash !== sha(String(resetCode).trim())) return err('Wrong reset code', 401);
       user.codeHash = sha(newPassword);
-      delete user.resetHash; delete user.resetExpiry; delete user.resetSentAt;
+      delete user.resetHash; delete user.resetExpiry; delete user.resetSentAt; delete user.resetAttempts;
       await putUser(user);
       return json({ ok: true }, 0);
     }
